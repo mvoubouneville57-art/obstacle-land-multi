@@ -11,7 +11,8 @@ const MAX_ROOM = 4;          // joueurs par salon
 const MAX_LEVEL = 200;
 const MAX_ROUNDS = 10;      // manches par partie
 const NEXT_DELAY = Number(process.env.NEXT_DELAY || 8);   // secondes avant la manche suivante
-const VERSION = 4;          // version du serveur (le jeu vérifie qu'elle est assez récente)
+const VERSION = 5;          // version du serveur (le jeu vérifie qu'elle est assez récente) ; 5 = choix de l'épreuve du salon
+const EPREUVES = ['niveaux', 'course', 'survie', 'royale'];   // épreuves possibles d'un salon
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const players = new Map();   // id -> { id, name, skin, room, ws }
@@ -42,7 +43,8 @@ function roomInfo(r) {
     const p = players.get(id);
     if (p) list.push({ id, name: p.name, skin: p.skin });
   }
-  return { t: 'room', code: r.code, host: r.host, level: r.level, plan: r.plan, players: list };
+  return { t: 'room', code: r.code, host: r.host, level: r.level, plan: r.plan, players: list,
+    epreuve: r.epreuve, option: r.option };
 }
 function broadcastRoom(r) {
   const info = roomInfo(r);
@@ -72,14 +74,17 @@ function startRound(r) {
   r.done = new Set();
   r.roundSize = r.members.size;
   const seed = Math.floor(Math.random() * 2000000000);   // graine commune : scies identiques pour tous
-  sendAll(r, { t: 'start', level: r.level, seed, round: r.round, rounds: r.levels.length });
+  sendAll(r, { t: 'start', level: r.level, seed, round: r.round, rounds: r.levels.length,
+    epreuve: r.epreuve, option: r.option });
 }
 // Quand tous les joueurs ont fini la manche (ou abandonné) : points, classement, manche suivante
 function checkResults(r) {
   if (!r.active) return;
   for (const id of r.members) if (!r.done.has(id)) return;
   r.active = false;
-  const list = r.entries.slice().sort((a, b) => ((a.dnf ? 1 : 0) - (b.dnf ? 1 : 0)) || (a.time - b.time));
+  // Course et niveaux : le temps le plus court gagne. Survie et Battle Royale : le temps de survie le plus LONG gagne.
+  const longGagne = r.epreuve === 'survie' || r.epreuve === 'royale';
+  const list = r.entries.slice().sort((a, b) => ((a.dnf ? 1 : 0) - (b.dnf ? 1 : 0)) || (longGagne ? b.time - a.time : a.time - b.time));
   const n = Math.max(1, r.roundSize);
   let rank = 0;
   for (const e of list) {
@@ -174,6 +179,7 @@ function handle(ws, state, m) {
       let code;
       do { code = randomCode(4); } while (rooms.has(code));
       const r = { code, host: me.id, members: new Set(), level: 1, plan: [], levels: [], round: 0, series: false,
+        epreuve: 'niveaux', option: 0,
         scores: new Map(), timer: null, roundSize: 0, finishes: [], active: false, entries: [], done: new Set() };
       rooms.set(code, r);
       joinRoom(me, r);
@@ -198,6 +204,15 @@ function handle(ws, state, m) {
       const r = rooms.get(me.room);
       if (!r || r.host !== me.id) break;
       r.plan = cleanLevels(m.levels);
+      broadcastRoom(r);
+      break;
+    }
+
+    case 'setmode': {                      // le chef choisit l'épreuve du salon et son option (circuit ou décor)
+      const r = rooms.get(me.room);
+      if (!r || r.host !== me.id || r.active) break;
+      if (EPREUVES.includes(m.epreuve)) r.epreuve = m.epreuve;
+      r.option = Math.round(num(m.option, 0, 5));
       broadcastRoom(r);
       break;
     }
